@@ -1,0 +1,121 @@
+import com.brandembassy.deploy.DeployedVersions
+
+failures = 0
+
+/** Records a failed check without stopping the run. */
+void check(String name, actual, expected) {
+  if (actual == expected) {
+    println "ok   ${name}"
+  } else {
+    println "FAIL ${name}\n     expected: ${expected}\n     actual:   ${actual}"
+    binding.failures++
+  }
+}
+
+/** A build with the given result, start time, parameters and duration. */
+Map build(String result, long timestamp, Map parameters, long duration = 0) {
+  return [result: result, timestamp: timestamp, duration: duration, parameters: parameters]
+}
+
+long dec07 = 1796655365292L
+long dec11 = 1796966772335L
+
+List<Map> testJobs = [
+  [name: 'backend-test-deploy', lastSuccessfulBuild: build('SUCCESS', dec07, [BUILD_REVISION: '27.1.470'], 2658762L)],
+  [name: 'backend-test-deploy-container', builds: [
+    build('SUCCESS', dec11 + 5890000L, [BUILD_REVISION: '27.1.591', CELL_ID: 'default']),
+    build('FAILURE', dec11 + 136000L, [BUILD_REVISION: '27.1.570', CELL_ID: 'default']),
+    build('SUCCESS', dec07 + 1564000L, [BUILD_REVISION: '27.1.470', CELL_ID: '001']),
+  ]],
+  [name: 'backend-test-deploy-visitors', builds: []],
+  [name: 'chat-test-deploy', lastSuccessfulBuild: build('SUCCESS', dec07, [BUILD_REVISION: '26.3.67'])],
+  [name: 'console-test-deploy-without-switch', builds: [build('SUCCESS', dec11, [BUILD_REVISION: '9.9.9'])]],
+  [name: 'chat-staging-deploy', lastSuccessfulBuild: build('SUCCESS', dec07, [BUILD_REVISION: '26.3.60'])],
+  [name: 'never-deployed-test-deploy', lastSuccessfulBuild: null],
+]
+
+[
+  ['backend-test-deploy', [component: 'backend', perCell: false]],
+  ['backend-test-deploy-container', [component: 'backend', perCell: true]],
+  ['lambda-test-deploy-single-cell', [component: 'lambda', perCell: true]],
+  ['console-test-deploy-without-switch', null],
+  ['backend-test-deploy-visitors', null],
+  ['assets-backend-test-deploy-step', null],
+  ['backend-staging-deploy', null],
+].each { name, expected ->
+  check("deployJob ${name}", DeployedVersions.deployJob(name, 'test'), expected)
+}
+
+[
+  ['27.1.591', '27.1.591'],
+  ['origin/feature-branch', 'feature-branch'],
+  ['v1.26.198', '1.26.198'],
+  ['some-package@1.14.32.1', '1.14.32.1'],
+  ['@brandembassy/cxone-channel-guide@2.0.66', '2.0.66'],
+  ['refs/tags/v2.0.0.2', '2.0.0.2'],
+  ['some-branch', 'some-branch'],
+].each { revision, expected ->
+  check("versionOf ${revision}", DeployedVersions.versionOf(revision), expected)
+}
+
+check('each cell gets its version after a cell deploy',
+  DeployedVersions.fromJobs(testJobs, 'test'),
+  ['backend': ['27.1.470', '27.1.591'], 'chat': ['26.3.67']])
+
+check('one version after an all-cells deploy that is newer than the cell deploys',
+  DeployedVersions.fromJobs([
+    [name: 'backend-test-deploy', lastSuccessfulBuild: build('SUCCESS', dec11 + 9000000L, [BUILD_REVISION: '27.1.600'])],
+    testJobs[1],
+  ], 'test'),
+  ['backend': ['27.1.600']])
+
+check('the all-cells version is dropped when every cell got a newer cell deploy',
+  DeployedVersions.fromJobs([
+    testJobs[0],
+    [name: 'backend-test-deploy-container', builds:
+      ['default', '', '001'].withIndex().collect { cell, i -> build('SUCCESS', dec11 + i * 1000000L, [BUILD_REVISION: '27.1.591', CELL_ID: cell]) } +
+      ['default', '', '001'].withIndex().collect { cell, i -> build('SUCCESS', dec07 + 60000L + i * 600000L, [BUILD_REVISION: '27.1.470', CELL_ID: cell]) }],
+  ], 'test'),
+  ['backend': ['27.1.591']])
+
+check('the all-cells version is kept when its cell builds are not visible',
+  DeployedVersions.fromJobs([
+    testJobs[0],
+    [name: 'backend-test-deploy-container', builds: [build('SUCCESS', dec11, [BUILD_REVISION: '27.1.591', CELL_ID: 'default'])]],
+  ], 'test'),
+  ['backend': ['27.1.470', '27.1.591']])
+
+[true, 'true'].each { dryRun ->
+  check("a dry run (DRY_RUN ${dryRun.inspect()}) is not a deploy",
+    DeployedVersions.fromJobs([
+      testJobs[0],
+      [name: 'backend-test-deploy-container', builds:
+        [build('SUCCESS', dec11 + 9000000L, [BUILD_REVISION: '27.1.400', CELL_ID: 'default', DRY_RUN: dryRun])] + testJobs[1].builds],
+    ], 'test'),
+    ['backend': ['27.1.470', '27.1.591']])
+}
+
+check('the cell deploys are used when no all-cells deploy is known',
+  DeployedVersions.fromJobs([testJobs[1]], 'test'),
+  ['backend': ['27.1.470', '27.1.591']])
+
+List<String> warnings = []
+check('format sorts, joins the cells and leaves out a branch build',
+  DeployedVersions.format(DeployedVersions.fromJobs([
+    [name: 'backend-dev-deploy', lastSuccessfulBuild: build('SUCCESS', dec11, [BUILD_REVISION: 'origin/feature-branch'])],
+    [name: 'chat-dev-deploy', lastSuccessfulBuild: build('SUCCESS', dec11, [BUILD_REVISION: '26.3.85'])],
+    [name: 'bot-dev-deploy', lastSuccessfulBuild: build('SUCCESS', dec11, [BUILD_REVISION: '5.8.513'])],
+    [name: 'guide-dev-deploy', lastSuccessfulBuild: build('SUCCESS', dec11, [BUILD_REVISION: 'guide-package@2.10.29.1'])],
+  ], 'dev'), warnings),
+  'bot=5.8.513,chat=26.3.85,guide=2.10.29.1')
+check('format warns for the branch build', warnings,
+  ['DEPLOYED_VERSIONS: backend runs feature-branch, which is not a release version (a branch build?); tests of backend run without a version check'])
+check('format joins the versions of the cells',
+  DeployedVersions.format(DeployedVersions.fromJobs(testJobs, 'test'), []),
+  'backend=27.1.470|27.1.591,chat=26.3.67')
+
+if (binding.failures > 0) {
+  println "${binding.failures} check(s) failed"
+  System.exit(1)
+}
+println 'all checks passed'

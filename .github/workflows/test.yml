@@ -1,0 +1,15 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the library tests
+        run: docker run --rm -v "$PWD":/w -w /w groovy:4.0.25-jdk17-alpine groovy -cp src:test/stubs test/DeployedVersionsTest.groovy
