@@ -12,17 +12,17 @@ void check(String name, actual, expected) {
   }
 }
 
-/** A build with the given result, start time, parameters and duration. */
-Map build(String result, long timestamp, Map parameters, long duration = 0) {
-  return [result: result, timestamp: timestamp, duration: duration, parameters: parameters]
+/** A build with the given result, start time and parameters. */
+Map build(String result, long timestamp, Map parameters) {
+  return [result: result, timestamp: timestamp, parameters: parameters]
 }
 
 long dec07 = 1796655365292L
 long dec11 = 1796966772335L
 
 List<Map> testJobs = [
-  [name: 'backend-test-deploy', builds: [build('SUCCESS', dec07, [BUILD_REVISION: '27.1.470'], 2658762L)]],
-  [name: 'backend-test-deploy-container', builds: [
+  [name: 'backend-test-deploy', builds: [build('SUCCESS', dec07, [BUILD_REVISION: '27.1.470'])]],
+  [name: 'backend-test-deploy-container', cells: ['default', '', '001'], builds: [
     build('SUCCESS', dec11 + 5890000L, [BUILD_REVISION: '27.1.591', CELL_ID: 'default']),
     build('FAILURE', dec11 + 136000L, [BUILD_REVISION: '27.1.570', CELL_ID: 'default']),
     build('SUCCESS', dec07 + 1564000L, [BUILD_REVISION: '27.1.470', CELL_ID: '001']),
@@ -69,19 +69,37 @@ check('one version after an all-cells deploy that is newer than the cell deploys
   ], 'test'),
   ['backend': ['27.1.600']])
 
-check('the all-cells version is dropped when its own cell builds are visible',
+check('a cell that got no cell deploy keeps the all-cells version',
   DeployedVersions.fromJobs([
     testJobs[0],
-    [name: 'backend-test-deploy-container', builds:
-      ['default', '', '001'].withIndex().collect { cell, i -> build('SUCCESS', dec11 + i * 1000000L, [BUILD_REVISION: '27.1.591', CELL_ID: cell]) } +
-      ['default', '', '001'].withIndex().collect { cell, i -> build('SUCCESS', dec07 + 60000L + i * 600000L, [BUILD_REVISION: '27.1.470', CELL_ID: cell]) }],
+    [name: 'backend-test-deploy-container', cells: ['default', '', '001'], builds:
+      [build('SUCCESS', dec11 + 9000000L, [BUILD_REVISION: '27.1.600', CELL_ID: '001'])] + testJobs[1].builds],
+  ], 'test'),
+  ['backend': ['27.1.470', '27.1.591', '27.1.600']])
+
+check('the all-cells version is dropped when every cell got a cell deploy',
+  DeployedVersions.fromJobs([
+    testJobs[0],
+    [name: 'backend-test-deploy-container', cells: ['default', '', '001'], builds:
+      ['default', '', '001'].withIndex().collect { cell, i -> build('SUCCESS', dec11 + i * 1000000L, [BUILD_REVISION: '27.1.591', CELL_ID: cell]) }],
   ], 'test'),
   ['backend': ['27.1.591']])
 
-check('the all-cells version is kept when its cell builds are not visible',
+check('the all-cells version is kept when the cells are not known',
   DeployedVersions.fromJobs([
     testJobs[0],
-    [name: 'backend-test-deploy-container', builds: [build('SUCCESS', dec11, [BUILD_REVISION: '27.1.591', CELL_ID: 'default'])]],
+    [name: 'backend-test-deploy-container', builds:
+      ['default', '', '001'].withIndex().collect { cell, i -> build('SUCCESS', dec11 + i * 1000000L, [BUILD_REVISION: '27.1.591', CELL_ID: cell]) }],
+  ], 'test'),
+  ['backend': ['27.1.470', '27.1.591']])
+
+check('a cell deploy that starts with the all-cells deploy counts for its cell',
+  DeployedVersions.fromJobs([
+    testJobs[0],
+    [name: 'backend-test-deploy-container', cells: ['default', '001'], builds: [
+      build('SUCCESS', dec11, [BUILD_REVISION: '27.1.591', CELL_ID: 'default']),
+      build('SUCCESS', dec07, [BUILD_REVISION: '27.1.470', CELL_ID: '001']),
+    ]],
   ], 'test'),
   ['backend': ['27.1.470', '27.1.591']])
 
@@ -122,6 +140,23 @@ check('a cell job not read back to the all-cells deploy makes the version unknow
       (1..30).collect { i -> build('SUCCESS', dec11 + i * 1000L, [BUILD_REVISION: '27.1.591', CELL_ID: ['default', '', '001'][i % 3]]) }],
   ], 'test'),
   ['backend': null])
+
+check('a cell job not read to the end makes the version unknown also without an all-cells deploy',
+  DeployedVersions.fromJobs([
+    [name: 'backend-test-deploy-container', truncated: true, cells: ['default', '001'], builds:
+      [build('SUCCESS', dec11, [BUILD_REVISION: '27.1.591', CELL_ID: 'default'])]],
+  ], 'test'),
+  ['backend': null])
+
+check('a cell job not read to the end is fine when every cell got a cell deploy',
+  DeployedVersions.fromJobs([
+    testJobs[0],
+    [name: 'backend-test-deploy-container', truncated: true, cells: ['default', '001'], builds: [
+      build('SUCCESS', dec11 + 1000L, [BUILD_REVISION: '27.1.591', CELL_ID: '001']),
+      build('SUCCESS', dec11, [BUILD_REVISION: '27.1.591', CELL_ID: 'default']),
+    ]],
+  ], 'test'),
+  ['backend': ['27.1.591']])
 
 List<String> unknownWarnings = []
 check('format leaves out an unknown version',

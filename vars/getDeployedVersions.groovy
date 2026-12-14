@@ -42,19 +42,26 @@ String readDeployedVersions(String folder, String env, int maxCellBuilds, List<S
     }
     for (job in deployJobs.findAll { DeployedVersions.deployJob(it.getName(), env).perCell }) {
       Long stopAt = allCellsStart[DeployedVersions.deployJob(job.getName(), env).component as String]
+      List<String> cells = cellChoices(job)
+      Set<String> deployed = [] as Set
       List<Map> builds = []
       boolean truncated = false
       for (build in job.getBuilds()) {
-        if (stopAt != null && build.getStartTimeInMillis() < stopAt) {
+        if ((stopAt != null && build.getStartTimeInMillis() < stopAt) || (cells && deployed.containsAll(cells))) {
           break
         }
         if (builds.size() >= maxCellBuilds) {
           truncated = true
           break
         }
-        builds.add(buildMap(build))
+        Map map = buildMap(build)
+        String cell = map.parameters.CELL_ID instanceof String ? map.parameters.CELL_ID : ''
+        if (DeployedVersions.deployOf(map, cell) != null) {
+          deployed.add(cell)
+        }
+        builds.add(map)
       }
-      jobs.add([name: job.getName(), builds: builds, truncated: truncated])
+      jobs.add([name: job.getName(), builds: builds, truncated: truncated, cells: cells])
     }
 
     return DeployedVersions.format(DeployedVersions.fromJobs(jobs, env), warnings)
@@ -65,7 +72,15 @@ String readDeployedVersions(String folder, String env, int maxCellBuilds, List<S
   }
 }
 
-/** Returns the result, start time, duration and parameters of a build. */
+/** Returns the choices of the CELL_ID parameter of a job, or null when it has no such choice parameter. */
+@NonCPS
+List<String> cellChoices(job) {
+  def definition = job.getProperty(hudson.model.ParametersDefinitionProperty)?.getParameterDefinition('CELL_ID')
+
+  return definition instanceof hudson.model.ChoiceParameterDefinition ? definition.getChoices().collect { it as String } : null
+}
+
+/** Returns the result, start time and parameters of a build. */
 @NonCPS
 Map buildMap(build) {
   Map parameters = [:]
@@ -76,7 +91,6 @@ Map buildMap(build) {
   return [
     result: build.getResult()?.toString(),
     timestamp: build.getStartTimeInMillis(),
-    duration: build.getDuration(),
     parameters: parameters,
   ]
 }

@@ -3,9 +3,8 @@ package com.brandembassy.deploy
 import com.cloudbees.groovy.cps.NonCPS
 
 /**
- * Finds the versions deployed to an environment from the builds of its deploy jobs.
- * Jobs and builds are plain maps, so the rules do not depend on Jenkins:
- * a job is `[name, builds, truncated]` with the builds newest first, a build is `[result, timestamp, duration, parameters]`.
+ * Finds the deployed versions from deploy job builds, given as maps: a job is `[name, builds, truncated, cells]`,
+ * a build is `[result, timestamp, parameters]`, builds newest first.
  */
 class DeployedVersions implements Serializable {
 
@@ -57,29 +56,31 @@ class DeployedVersions implements Serializable {
     return [
       cell: cell,
       timestamp: build.timestamp as long,
-      duration: (build.duration ?: 0) as long,
       revision: versionOf(revision),
       unstable: build.result == 'UNSTABLE',
     ]
   }
 
   /**
-   * Returns the versions by component, oldest deploy first. The newest all-cells deploy sets every cell;
-   * a later cell deploy replaces the version of its cell. When the cell builds of the all-cells deploy are visible,
-   * they replace it. The value is null when the version is unknown: a current deploy is unstable, or a cell job was
-   * not read back to the all-cells deploy.
+   * Returns the versions by component, oldest first, or null when unknown. Each cell runs its newest cell deploy
+   * since the newest all-cells deploy, or else the all-cells version.
    */
   @NonCPS
   static Map<String, List<String>> fromJobs(List<Map> jobs, String env) {
     Map<String, List<Map>> deploys = [:]
+    Map<String, Set<String>> cells = [:]
     Set<String> truncated = [] as Set
     for (Map job : jobs) {
       Map target = deployJob(job.name as String, env)
       if (target == null) {
         continue
       }
+      String component = target.component
       if (job.truncated) {
-        truncated.add(target.component as String)
+        truncated.add(component)
+      }
+      if (job.cells != null) {
+        cells[component] = (cells[component] ?: [] as Set) + (job.cells as List<String>)
       }
       List<Map> found = []
       for (Map build : (job.builds ?: [])) {
@@ -91,7 +92,7 @@ class DeployedVersions implements Serializable {
         found = [found.max { it.timestamp }]
       }
       if (found) {
-        deploys[target.component] = (deploys[target.component] ?: []) + found
+        deploys[component] = (deploys[component] ?: []) + found
       }
     }
 
@@ -101,15 +102,14 @@ class DeployedVersions implements Serializable {
       Map allCells = newestFirst.find { it.cell == null }
       Map<String, Map> byCell = [:]
       for (Map deploy : newestFirst) {
-        if (deploy.cell != null && !byCell.containsKey(deploy.cell) && (allCells == null || deploy.timestamp > allCells.timestamp)) {
+        if (deploy.cell != null && !byCell.containsKey(deploy.cell) && (allCells == null || deploy.timestamp >= allCells.timestamp)) {
           byCell[deploy.cell] = deploy
         }
       }
-      boolean allCellsSeenInCells = allCells != null && newestFirst.any {
-        it.cell != null && it.timestamp >= allCells.timestamp && it.timestamp <= allCells.timestamp + allCells.duration
-      }
-      List<Map> current = (allCells != null && !allCellsSeenInCells ? [allCells] : []) + byCell.values()
-      boolean unknown = (allCells != null && truncated.contains(component)) || current.any { it.unstable }
+      Set<String> known = cells[component]
+      boolean everyCellDeployed = known && known.every { byCell.containsKey(it) }
+      List<Map> current = (allCells != null && !everyCellDeployed ? [allCells] : []) + byCell.values()
+      boolean unknown = (truncated.contains(component) && !everyCellDeployed) || current.any { it.unstable }
       versions[component] = unknown ? null : current.sort(false) { a, b -> a.timestamp <=> b.timestamp }.collect { it.revision }.unique()
     }
 
