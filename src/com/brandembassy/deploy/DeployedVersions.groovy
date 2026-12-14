@@ -100,13 +100,13 @@ class DeployedVersions implements Serializable {
     for (String component : deploys.keySet()) {
       List<Map> newestFirst = deploys[component].sort(false) { a, b -> b.timestamp <=> a.timestamp }
       Map allCells = newestFirst.find { it.cell == null }
+      Set<String> known = cells[component]
       Map<String, Map> byCell = [:]
       for (Map deploy : newestFirst) {
-        if (deploy.cell != null && !byCell.containsKey(deploy.cell) && (allCells == null || deploy.timestamp >= allCells.timestamp)) {
+        if (deploy.cell != null && (!known || known.contains(deploy.cell)) && !byCell.containsKey(deploy.cell) && (allCells == null || deploy.timestamp >= allCells.timestamp)) {
           byCell[deploy.cell] = deploy
         }
       }
-      Set<String> known = cells[component]
       boolean everyCellDeployed = known && known.every { byCell.containsKey(it) }
       List<Map> current = (allCells != null && !everyCellDeployed ? [allCells] : []) + byCell.values()
       boolean unknown = (truncated.contains(component) && !everyCellDeployed) || current.any { it.unstable }

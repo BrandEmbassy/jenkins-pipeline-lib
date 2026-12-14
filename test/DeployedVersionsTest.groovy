@@ -98,10 +98,20 @@ check('a cell deploy that starts with the all-cells deploy counts for its cell',
     testJobs[0],
     [name: 'backend-test-deploy-container', cells: ['default', '001'], builds: [
       build('SUCCESS', dec11, [BUILD_REVISION: '27.1.591', CELL_ID: 'default']),
-      build('SUCCESS', dec07, [BUILD_REVISION: '27.1.470', CELL_ID: '001']),
+      build('SUCCESS', dec07, [BUILD_REVISION: '27.1.471', CELL_ID: '001']),
     ]],
   ], 'test'),
-  ['backend': ['27.1.470', '27.1.591']])
+  ['backend': ['27.1.471', '27.1.591']])
+
+check('a cell that is not a CELL_ID choice is ignored',
+  DeployedVersions.fromJobs([
+    testJobs[0],
+    [name: 'backend-test-deploy-container', cells: ['default'], builds: [
+      build('SUCCESS', dec11, [BUILD_REVISION: '27.1.591', CELL_ID: 'default']),
+      build('SUCCESS', dec11 - 1000L, [BUILD_REVISION: '27.1.500', CELL_ID: 'removed']),
+    ]],
+  ], 'test'),
+  ['backend': ['27.1.591']])
 
 [true, 'true'].each { dryRun ->
   check("a dry run (DRY_RUN ${dryRun.inspect()}) is not a deploy",
