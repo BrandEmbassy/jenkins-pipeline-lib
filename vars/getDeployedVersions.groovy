@@ -4,9 +4,9 @@ import com.brandembassy.deploy.DeployedVersions
  * `getDeployedVersions` returns the versions deployed to an environment, e.g. `backend=27.1.470|27.1.591,chat=26.3.67`.
  * It reads the deploy jobs `<component>-<env>-deploy` of the folder and their cell jobs. It never fails: on an error it returns ''.
  */
-def call(String folder, String env, int cellBuilds = 30) {
+def call(String folder, String env, int maxCellBuilds = 300) {
   List<String> warnings = []
-  String value = readDeployedVersions(folder, env, cellBuilds, warnings)
+  String value = readDeployedVersions(folder, env, maxCellBuilds, warnings)
   for (String warning : warnings) {
     echo(warning)
   }
@@ -14,9 +14,9 @@ def call(String folder, String env, int cellBuilds = 30) {
   return value
 }
 
-/** Reads the deploy jobs of the folder from Jenkins. */
+/** Reads the deploy jobs of the folder from Jenkins: the all-cells jobs first, then the cell jobs back to the all-cells deploy. */
 @NonCPS
-String readDeployedVersions(String folder, String env, int cellBuilds, List<String> warnings) {
+String readDeployedVersions(String folder, String env, int maxCellBuilds, List<String> warnings) {
   try {
     def item = jenkins.model.Jenkins.instance.getItemByFullName(folder)
     if (item == null) {
@@ -24,21 +24,37 @@ String readDeployedVersions(String folder, String env, int cellBuilds, List<Stri
 
       return ''
     }
+    List deployJobs = item.getItems().findAll { it instanceof hudson.model.Job && DeployedVersions.deployJob(it.getName(), env) != null }
     List<Map> jobs = []
-    for (job in item.getItems()) {
-      if (!(job instanceof hudson.model.Job)) {
-        continue
+    Map<String, Long> allCellsStart = [:]
+    for (job in deployJobs.findAll { !DeployedVersions.deployJob(it.getName(), env).perCell }) {
+      List<Map> builds = []
+      for (build in job.getBuilds().limit(50)) {
+        Map map = buildMap(build)
+        Map deploy = DeployedVersions.deployOf(map, null)
+        if (deploy != null) {
+          builds.add(map)
+          allCellsStart[DeployedVersions.deployJob(job.getName(), env).component as String] = deploy.timestamp as Long
+          break
+        }
       }
-      Map target = DeployedVersions.deployJob(job.getName(), env)
-      if (target == null) {
-        continue
+      jobs.add([name: job.getName(), builds: builds])
+    }
+    for (job in deployJobs.findAll { DeployedVersions.deployJob(it.getName(), env).perCell }) {
+      Long stopAt = allCellsStart[DeployedVersions.deployJob(job.getName(), env).component as String]
+      List<Map> builds = []
+      boolean truncated = false
+      for (build in job.getBuilds()) {
+        if (stopAt != null && build.getStartTimeInMillis() < stopAt) {
+          break
+        }
+        if (builds.size() >= maxCellBuilds) {
+          truncated = true
+          break
+        }
+        builds.add(buildMap(build))
       }
-      if (target.perCell) {
-        jobs.add([name: job.getName(), builds: job.getBuilds().limit(cellBuilds).collect { buildMap(it) }])
-      } else {
-        def lastSuccessful = job.getLastSuccessfulBuild()
-        jobs.add([name: job.getName(), lastSuccessfulBuild: lastSuccessful ? buildMap(lastSuccessful) : null])
-      }
+      jobs.add([name: job.getName(), builds: builds, truncated: truncated])
     }
 
     return DeployedVersions.format(DeployedVersions.fromJobs(jobs, env), warnings)

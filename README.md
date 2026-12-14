@@ -51,13 +51,15 @@ build(job: 'my-folder/some-test', parameters: [string(name: 'DEPLOYED_VERSIONS',
 
 - It reads every job `<component>-<env>-deploy` of the folder, so it works for every component.
 - `<component>-<env>-deploy` deploys every cell. `-deploy-container` and `-deploy-single-cell` deploy only the cell in
-  `CELL_ID`. The last successful all-cells deploy sets every cell, and a later successful cell deploy replaces the
-  version of its cell. When the cells run different versions, `|` separates them. A `DRY_RUN` build does not count.
+  `CELL_ID`. The last all-cells deploy sets every cell, and a later cell deploy replaces the version of its cell. When
+  the cells run different versions, `|` separates them. Only `SUCCESS` and `UNSTABLE` builds count, and a `DRY_RUN`
+  build does not count.
 - A `<package>@` prefix and a `v` prefix are removed from the version. A component whose version does not have 3 or 4
   numeric parts, for example a branch build, is left out with a message in the build log.
+- A component with an unknown version is left out with a message in the build log. The version is unknown when the
+  current deploy is `UNSTABLE`, or when a cell job has more than 300 builds (third argument) since the last all-cells
+  deploy.
 - It never fails the build: when the folder cannot be read, it returns an empty value.
-- The last 30 builds of each cell job are read (third argument). When the cell builds of the last all-cells deploy are
-  older, its version stays in the list together with the newer cell versions.
 
 Run the tests with:
 

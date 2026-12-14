@@ -5,7 +5,7 @@ import com.cloudbees.groovy.cps.NonCPS
 /**
  * Finds the versions deployed to an environment from the builds of its deploy jobs.
  * Jobs and builds are plain maps, so the rules do not depend on Jenkins:
- * a job is `[name, lastSuccessfulBuild, builds]`, a build is `[result, timestamp, duration, parameters]`.
+ * a job is `[name, builds, truncated]` with the builds newest first, a build is `[result, timestamp, duration, parameters]`.
  */
 class DeployedVersions implements Serializable {
 
@@ -44,42 +44,52 @@ class DeployedVersions implements Serializable {
     return version ==~ /(?i)v\d.*/ ? version.substring(1) : version
   }
 
-  /** Returns the deploy of a successful build that is not a dry run, or null. */
+  /** Returns the deploy of a successful or unstable build that is not a dry run, or null. */
   @NonCPS
   static Map deployOf(Map build, String cell) {
     Map parameters = build.parameters ?: [:]
     def revision = parameters.BUILD_REVISION
     def dryRun = parameters.DRY_RUN
-    if (build.result != 'SUCCESS' || !(revision instanceof String) || !revision || dryRun == true || dryRun == 'true') {
+    if (!(build.result in ['SUCCESS', 'UNSTABLE']) || !(revision instanceof String) || !revision || dryRun == true || dryRun == 'true') {
       return null
     }
 
-    return [cell: cell, timestamp: build.timestamp as long, duration: (build.duration ?: 0) as long, revision: versionOf(revision)]
+    return [
+      cell: cell,
+      timestamp: build.timestamp as long,
+      duration: (build.duration ?: 0) as long,
+      revision: versionOf(revision),
+      unstable: build.result == 'UNSTABLE',
+    ]
   }
 
   /**
-   * Returns the versions by component, oldest deploy first. The last successful all-cells deploy sets every cell;
-   * a later successful cell deploy replaces the version of its cell. When the cell builds of the all-cells deploy
-   * are visible, they replace it.
+   * Returns the versions by component, oldest deploy first. The newest all-cells deploy sets every cell;
+   * a later cell deploy replaces the version of its cell. When the cell builds of the all-cells deploy are visible,
+   * they replace it. The value is null when the version is unknown: a current deploy is unstable, or a cell job was
+   * not read back to the all-cells deploy.
    */
   @NonCPS
   static Map<String, List<String>> fromJobs(List<Map> jobs, String env) {
     Map<String, List<Map>> deploys = [:]
+    Set<String> truncated = [] as Set
     for (Map job : jobs) {
       Map target = deployJob(job.name as String, env)
       if (target == null) {
         continue
       }
+      if (job.truncated) {
+        truncated.add(target.component as String)
+      }
       List<Map> found = []
-      if (target.perCell) {
-        for (Map build : (job.builds ?: [])) {
-          String cell = build.parameters?.CELL_ID instanceof String ? build.parameters.CELL_ID : ''
-          found.add(deployOf(build, cell))
-        }
-      } else if (job.lastSuccessfulBuild) {
-        found.add(deployOf(job.lastSuccessfulBuild as Map, null))
+      for (Map build : (job.builds ?: [])) {
+        String cell = build.parameters?.CELL_ID instanceof String ? build.parameters.CELL_ID : ''
+        found.add(deployOf(build, target.perCell ? cell : null))
       }
       found.removeAll { it == null }
+      if (!target.perCell && found) {
+        found = [found.max { it.timestamp }]
+      }
       if (found) {
         deploys[target.component] = (deploys[target.component] ?: []) + found
       }
@@ -99,7 +109,8 @@ class DeployedVersions implements Serializable {
         it.cell != null && it.timestamp >= allCells.timestamp && it.timestamp <= allCells.timestamp + allCells.duration
       }
       List<Map> current = (allCells != null && !allCellsSeenInCells ? [allCells] : []) + byCell.values()
-      versions[component] = current.sort(false) { a, b -> a.timestamp <=> b.timestamp }.collect { it.revision }.unique()
+      boolean unknown = (allCells != null && truncated.contains(component)) || current.any { it.unstable }
+      versions[component] = unknown ? null : current.sort(false) { a, b -> a.timestamp <=> b.timestamp }.collect { it.revision }.unique()
     }
 
     return versions
@@ -107,12 +118,16 @@ class DeployedVersions implements Serializable {
 
   /**
    * Formats the versions as `component=version|version,...`, sorted by component.
-   * A component with a version that is not a release version is left out, and a warning is added.
+   * A component with an unknown version or a version that is not a release version is left out, and a warning is added.
    */
   @NonCPS
   static String format(Map<String, List<String>> versions, List<String> warnings) {
     List<String> pairs = []
     for (String component : versions.keySet().sort()) {
+      if (versions[component] == null) {
+        warnings.add("DEPLOYED_VERSIONS: the version of ${component} is unknown (an unstable deploy, or too many cell deploys to read); tests of ${component} run without a version check".toString())
+        continue
+      }
       List<String> other = versions[component].findAll { !(it ==~ RELEASE_VERSION) }
       if (other) {
         warnings.add("DEPLOYED_VERSIONS: ${component} runs ${other.join(' and ')}, which is not a release version (a branch build?); tests of ${component} run without a version check".toString())

@@ -21,17 +21,17 @@ long dec07 = 1796655365292L
 long dec11 = 1796966772335L
 
 List<Map> testJobs = [
-  [name: 'backend-test-deploy', lastSuccessfulBuild: build('SUCCESS', dec07, [BUILD_REVISION: '27.1.470'], 2658762L)],
+  [name: 'backend-test-deploy', builds: [build('SUCCESS', dec07, [BUILD_REVISION: '27.1.470'], 2658762L)]],
   [name: 'backend-test-deploy-container', builds: [
     build('SUCCESS', dec11 + 5890000L, [BUILD_REVISION: '27.1.591', CELL_ID: 'default']),
     build('FAILURE', dec11 + 136000L, [BUILD_REVISION: '27.1.570', CELL_ID: 'default']),
     build('SUCCESS', dec07 + 1564000L, [BUILD_REVISION: '27.1.470', CELL_ID: '001']),
   ]],
   [name: 'backend-test-deploy-visitors', builds: []],
-  [name: 'chat-test-deploy', lastSuccessfulBuild: build('SUCCESS', dec07, [BUILD_REVISION: '26.3.67'])],
+  [name: 'chat-test-deploy', builds: [build('SUCCESS', dec07, [BUILD_REVISION: '26.3.67'])]],
   [name: 'console-test-deploy-without-switch', builds: [build('SUCCESS', dec11, [BUILD_REVISION: '9.9.9'])]],
-  [name: 'chat-staging-deploy', lastSuccessfulBuild: build('SUCCESS', dec07, [BUILD_REVISION: '26.3.60'])],
-  [name: 'never-deployed-test-deploy', lastSuccessfulBuild: null],
+  [name: 'chat-staging-deploy', builds: [build('SUCCESS', dec07, [BUILD_REVISION: '26.3.60'])]],
+  [name: 'never-deployed-test-deploy', builds: []],
 ]
 
 [
@@ -64,12 +64,12 @@ check('each cell gets its version after a cell deploy',
 
 check('one version after an all-cells deploy that is newer than the cell deploys',
   DeployedVersions.fromJobs([
-    [name: 'backend-test-deploy', lastSuccessfulBuild: build('SUCCESS', dec11 + 9000000L, [BUILD_REVISION: '27.1.600'])],
+    [name: 'backend-test-deploy', builds: [build('SUCCESS', dec11 + 9000000L, [BUILD_REVISION: '27.1.600'])]],
     testJobs[1],
   ], 'test'),
   ['backend': ['27.1.600']])
 
-check('the all-cells version is dropped when every cell got a newer cell deploy',
+check('the all-cells version is dropped when its own cell builds are visible',
   DeployedVersions.fromJobs([
     testJobs[0],
     [name: 'backend-test-deploy-container', builds:
@@ -99,13 +99,43 @@ check('the cell deploys are used when no all-cells deploy is known',
   DeployedVersions.fromJobs([testJobs[1]], 'test'),
   ['backend': ['27.1.470', '27.1.591']])
 
+check('a failed all-cells deploy is skipped for the newest successful one',
+  DeployedVersions.fromJobs([
+    [name: 'backend-test-deploy', builds: [
+      build('FAILURE', dec11, [BUILD_REVISION: '27.1.570']),
+      build('SUCCESS', dec07, [BUILD_REVISION: '27.1.470']),
+    ]],
+  ], 'test'),
+  ['backend': ['27.1.470']])
+
+check('an unstable current deploy makes the version unknown',
+  DeployedVersions.fromJobs([
+    [name: 'backend-test-deploy', builds: [build('UNSTABLE', dec11, [BUILD_REVISION: '27.1.591'])]],
+    [name: 'chat-test-deploy-container', builds: [build('UNSTABLE', dec11, [BUILD_REVISION: '26.3.70', CELL_ID: 'default'])]],
+  ], 'test'),
+  ['backend': null, 'chat': null])
+
+check('a cell job not read back to the all-cells deploy makes the version unknown',
+  DeployedVersions.fromJobs([
+    testJobs[0],
+    [name: 'backend-test-deploy-container', truncated: true, builds:
+      (1..30).collect { i -> build('SUCCESS', dec11 + i * 1000L, [BUILD_REVISION: '27.1.591', CELL_ID: ['default', '', '001'][i % 3]]) }],
+  ], 'test'),
+  ['backend': null])
+
+List<String> unknownWarnings = []
+check('format leaves out an unknown version',
+  DeployedVersions.format(['backend': null, 'chat': ['26.3.67']], unknownWarnings), 'chat=26.3.67')
+check('format warns for an unknown version', unknownWarnings,
+  ['DEPLOYED_VERSIONS: the version of backend is unknown (an unstable deploy, or too many cell deploys to read); tests of backend run without a version check'])
+
 List<String> warnings = []
 check('format sorts, joins the cells and leaves out a branch build',
   DeployedVersions.format(DeployedVersions.fromJobs([
-    [name: 'backend-dev-deploy', lastSuccessfulBuild: build('SUCCESS', dec11, [BUILD_REVISION: 'origin/feature-branch'])],
-    [name: 'chat-dev-deploy', lastSuccessfulBuild: build('SUCCESS', dec11, [BUILD_REVISION: '26.3.85'])],
-    [name: 'bot-dev-deploy', lastSuccessfulBuild: build('SUCCESS', dec11, [BUILD_REVISION: '5.8.513'])],
-    [name: 'guide-dev-deploy', lastSuccessfulBuild: build('SUCCESS', dec11, [BUILD_REVISION: 'guide-package@2.10.29.1'])],
+    [name: 'backend-dev-deploy', builds: [build('SUCCESS', dec11, [BUILD_REVISION: 'origin/feature-branch'])]],
+    [name: 'chat-dev-deploy', builds: [build('SUCCESS', dec11, [BUILD_REVISION: '26.3.85'])]],
+    [name: 'bot-dev-deploy', builds: [build('SUCCESS', dec11, [BUILD_REVISION: '5.8.513'])]],
+    [name: 'guide-dev-deploy', builds: [build('SUCCESS', dec11, [BUILD_REVISION: 'guide-package@2.10.29.1'])]],
   ], 'dev'), warnings),
   'bot=5.8.513,chat=26.3.85,guide=2.10.29.1')
 check('format warns for the branch build', warnings,
